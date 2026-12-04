@@ -89660,16 +89660,16 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return o;
   }
   function qMul(o, a, b) {
-    const ax = a[0], ay = a[1], az = a[2], aw = a[3], bx = b[0], by = b[1], bz = b[2], bw = b[3];
-    o[0] = aw * bx + ax * bw + ay * bz - az * by;
-    o[1] = aw * by - ax * bz + ay * bw + az * bx;
-    o[2] = aw * bz + ax * by - ay * bx + az * bw;
-    o[3] = aw * bw - ax * bx - ay * by - az * bz;
+    const ax2 = a[0], ay = a[1], az = a[2], aw = a[3], bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    o[0] = aw * bx + ax2 * bw + ay * bz - az * by;
+    o[1] = aw * by - ax2 * bz + ay * bw + az * bx;
+    o[2] = aw * bz + ax2 * by - ay * bx + az * bw;
+    o[3] = aw * bw - ax2 * bx - ay * by - az * bz;
     return o;
   }
-  function qAxisAngle(o, ax, ay, az, ang) {
+  function qAxisAngle(o, ax2, ay, az, ang) {
     const s = Math.sin(ang / 2);
-    o[0] = ax * s;
+    o[0] = ax2 * s;
     o[1] = ay * s;
     o[2] = az * s;
     o[3] = Math.cos(ang / 2);
@@ -90419,19 +90419,19 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       const a = 1 - Math.exp(-dt / p.valveTau);
       let total = 0;
       for (const id of RCS_IDS) {
-        const val = v[id];
-        val.forceN += (tgt[id] * sc - val.forceN) * a;
-        val.flow = Math.abs(val.forceN) / p.jetVelocity;
-        total += val.flow;
-        const s = val.forceN >= 0 ? 1 : -1;
+        const val2 = v[id];
+        val2.forceN += (tgt[id] * sc - val2.forceN) * a;
+        val2.flow = Math.abs(val2.forceN) / p.jetVelocity;
+        total += val2.flow;
+        const s = val2.forceN >= 0 ? 1 : -1;
         if (id === "tailYaw") {
-          val.dir[0] = 0;
-          val.dir[1] = 0;
-          val.dir[2] = s;
+          val2.dir[0] = 0;
+          val2.dir[1] = 0;
+          val2.dir[2] = s;
         } else {
-          val.dir[0] = 0;
-          val.dir[1] = s;
-          val.dir[2] = 0;
+          val2.dir[0] = 0;
+          val2.dir[1] = s;
+          val2.dir[2] = 0;
         }
       }
       this.bleedKgS = total;
@@ -90975,11 +90975,11 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     w[0] += _d[0] * dt;
     w[1] += _d[1] * dt;
     w[2] += _d[2] * dt;
-    const ax = (wm0 + w[0]) / 2, ay = (wm1 + w[1]) / 2, az = (wm2 + w[2]) / 2;
-    const wl = Math.hypot(ax, ay, az);
+    const ax2 = (wm0 + w[0]) / 2, ay = (wm1 + w[1]) / 2, az = (wm2 + w[2]) / 2;
+    const wl = Math.hypot(ax2, ay, az);
     if (wl > 1e-12) {
       const sn = Math.sin(wl * dt / 2) / wl;
-      _q[0] = ax * sn;
+      _q[0] = ax2 * sn;
       _q[1] = ay * sn;
       _q[2] = az * sn;
       _q[3] = Math.cos(wl * dt / 2);
@@ -91812,6 +91812,65 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     }
   };
 
+  // src/input/gamepad.js
+  var GP_DEFAULTS = { enabled: true, deadzone: 0.08, expo: 1.5, invertPitch: false, yawAxis: -1, throttleAxis: -1, invertThrottle: false };
+  var dzf = (v, d) => Math.abs(v) < d ? 0 : Math.sign(v) * (Math.abs(v) - d) / (1 - d);
+  var ex = (v, k) => Math.sign(v) * Math.pow(Math.abs(v), k);
+  var ax = (gp, i) => i >= 0 && gp.axes && Number.isFinite(gp.axes[i]) ? gp.axes[i] : 0;
+  var pressed = (gp, i) => !!(gp.buttons && gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.5));
+  var val = (gp, i) => gp.buttons && gp.buttons[i] ? gp.buttons[i].value || (gp.buttons[i].pressed ? 1 : 0) : 0;
+  function pickGamepad(list) {
+    for (const gp of list || []) if (gp && gp.connected !== false && !/openxr|oculus touch|quest/i.test(gp.id || "")) return gp;
+    return null;
+  }
+  function readGamepad(gp, prev, cfg = GP_DEFAULTS) {
+    const c = { ...GP_DEFAULTS, ...cfg }, d = c.deadzone, k = c.expo;
+    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
+    if (!gp) return out;
+    const edge = (key, on) => {
+      const was = !!prev[key];
+      prev[key] = on;
+      return on && !was;
+    };
+    const n = (gp.axes || []).length;
+    if (gp.mapping === "standard") {
+      out.roll = ex(dzf(ax(gp, 0), d), k);
+      out.pitch = ex(dzf(ax(gp, 1), d), k) * (c.invertPitch ? -1 : 1);
+      out.yaw = ex(dzf(ax(gp, 2), d), 1.3);
+      out.throttleRate = val(gp, 7) - val(gp, 6);
+      out.nozzleRate = (pressed(gp, 5) ? 1 : 0) - (pressed(gp, 4) ? 1 : 0);
+      out.brake = val(gp, 0);
+      if (edge("b", pressed(gp, 1))) out.presses.push("flaps");
+      if (edge("x", pressed(gp, 2))) out.presses.push("nozzleCycle");
+      if (edge("y", pressed(gp, 3))) out.presses.push("gear");
+      if (edge("sel", pressed(gp, 8))) out.presses.push("airbrake");
+      if (edge("ls", pressed(gp, 10))) out.presses.push("parkingBrake");
+      if (edge("rs", pressed(gp, 11))) out.presses.push("water");
+      return out;
+    }
+    out.roll = ex(dzf(ax(gp, 0), d), k);
+    out.pitch = ex(dzf(ax(gp, 1), d), k) * (c.invertPitch ? -1 : 1);
+    const yawI = c.yawAxis >= 0 ? c.yawAxis : n > 5 ? 5 : n > 2 ? 2 : -1;
+    const thrI = c.throttleAxis >= 0 ? c.throttleAxis : n > 6 ? 6 : n > 3 ? 3 : n > 2 && yawI !== 2 ? 2 : -1;
+    if (yawI >= 0 && yawI !== thrI) out.yaw = ex(dzf(ax(gp, yawI), d * 1.5), 1.3);
+    if (thrI >= 0) {
+      const raw = ax(gp, thrI);
+      if (prev.thr === void 0 || Math.abs(raw - prev.thr) > 0.01) {
+        prev.thr = raw;
+        out.throttleAbs = Math.min(1, Math.max(0, (c.invertThrottle ? 1 + raw : 1 - raw) / 2));
+      }
+    }
+    out.brake = val(gp, 0);
+    out.nozzleRate = (pressed(gp, 5) ? 1 : 0) - (pressed(gp, 4) ? 1 : 0);
+    if (edge("b1", pressed(gp, 1))) out.presses.push("gear");
+    if (edge("b2", pressed(gp, 2))) out.presses.push("flaps");
+    if (edge("b3", pressed(gp, 3))) out.presses.push("nozzleCycle");
+    if (edge("b6", pressed(gp, 6))) out.presses.push("airbrake");
+    if (edge("b7", pressed(gp, 7))) out.presses.push("parkingBrake");
+    if (edge("b8", pressed(gp, 8))) out.presses.push("water");
+    return out;
+  }
+
   // src/input/index.js
   var INPUT_STORAGE_KEY = "harrier.input.v1";
   var NOZZLE_MAX_DEG = 98.5;
@@ -91993,10 +92052,59 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       xy: 0,
       xb: 0,
       // entradas externas (palancas de VR)
+      gp: 0,
+      gr: 0,
+      gy: 0,
+      gb: 0,
+      // joystick / gamepad
       stab: 0.5,
       hover: 0
     };
     const look = { dyaw: 0, dpitch: 0, zoom: 0, active: false, yaw: 0, pitch: 0 };
+    let gpCfg = { ...GP_DEFAULTS };
+    try {
+      const raw = globalThis.localStorage && localStorage.getItem("harrier.gamepad");
+      if (raw) gpCfg = { ...gpCfg, ...JSON.parse(raw) };
+    } catch {
+    }
+    const gpPrev = {};
+    let gpId = null;
+    const nozzleCycle = () => {
+      const P = settings.nozzlePresets, cur = st.nozzleTarget ?? st.nozzleCmd;
+      const i = P.findIndex((p) => p > cur + 3);
+      doPress(["nozzlePreset1", "nozzlePreset2", "nozzlePreset3"][i < 0 ? 0 : i]);
+    };
+    const pollGamepad = (dt) => {
+      st.gp = st.gr = st.gy = st.gb = 0;
+      if (!gpCfg.enabled || typeof navigator === "undefined" || !navigator.getGamepads) return;
+      let gp = null;
+      try {
+        gp = pickGamepad(navigator.getGamepads());
+      } catch {
+      }
+      const id = gp ? gp.id : null;
+      if (id !== gpId) {
+        gpId = id;
+        for (const k of Object.keys(gpPrev)) delete gpPrev[k];
+        emit("gamepad", id);
+      }
+      if (!gp) return;
+      const r = readGamepad(gp, gpPrev, gpCfg);
+      st.gp = r.pitch;
+      st.gr = r.roll;
+      st.gy = r.yaw;
+      st.gb = r.brake;
+      if (r.throttleAbs !== null) st.throttle = r.throttleAbs;
+      if (r.throttleRate) st.throttle = clamp2(st.throttle + r.throttleRate * settings.throttleRate * dt, 0, 1);
+      if (r.nozzleRate) {
+        st.nozzleTarget = null;
+        st.nozzleCmd = clamp2(st.nozzleCmd + r.nozzleRate * settings.nozzleRate * dt, 0, NOZZLE_MAX_DEG);
+      }
+      for (const pr of r.presses) {
+        if (pr === "nozzleCycle") nozzleCycle();
+        else if (PRESS.has(pr)) doPress(pr);
+      }
+    };
     let enabled = opts.enabled !== false;
     let rightDown = false;
     let locked = false, wantLock = false;
@@ -92226,18 +92334,19 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           st.mx = 0;
           st.my = 0;
         }
+        if (enabled) pollGamepad(dt);
       },
       getControls(out) {
         const c = out || { assist: {} };
         if (!c.assist) c.assist = {};
-        c.pitch = clamp2(st.pitch + st.my + st.xp, -1, 1);
-        c.roll = clamp2(st.roll + st.mx + st.xr, -1, 1);
-        c.yaw = clamp2(st.yaw + st.xy, -1, 1);
+        c.pitch = clamp2(st.pitch + st.my + st.xp + st.gp, -1, 1);
+        c.roll = clamp2(st.roll + st.mx + st.xr + st.gr, -1, 1);
+        c.yaw = clamp2(st.yaw + st.xy + st.gy, -1, 1);
         c.throttle = st.throttle;
         c.nozzleDeg = st.nozzleCmd;
         c.flaps = st.flaps;
         c.gearDown = st.gearDown;
-        c.brake = Math.max(st.brake, st.xb);
+        c.brake = Math.max(st.brake, st.xb, st.gb);
         c.parkingBrake = st.parkingBrake;
         c.airbrake = st.airbrake;
         c.waterInjection = st.water;
@@ -92294,6 +92403,20 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       /** Dispara una acción de tipo 'press' (tren, flaps, preajustes de toberas…) como si fuera la tecla. */
       press(id) {
         if (PRESS.has(id)) doPress(id);
+      },
+      /** Joystick: nombre del conectado (o null) y configuración (zona muerta, invertir, ejes de pedales/gases). */
+      get gamepadId() {
+        return gpId;
+      },
+      getGamepadConfig() {
+        return { ...gpCfg };
+      },
+      setGamepadConfig(p = {}) {
+        gpCfg = { ...gpCfg, ...p };
+        try {
+          localStorage.setItem("harrier.gamepad", JSON.stringify(gpCfg));
+        } catch {
+        }
       },
       get state() {
         return { throttle: st.throttle, nozzleCmd: st.nozzleCmd };
@@ -93290,11 +93413,11 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         ["wingL", x - 38 * u, y - 2 * u, "v"],
         ["wingR", x + 38 * u, y - 2 * u, "v"]
       ];
-      for (const [k, vx, vy, ax] of valves) {
+      for (const [k, vx, vy, ax2] of valves) {
         const v = r[k] || {};
         const F = rcsVal(v.forceN), I = clamp4(Math.abs(F) / opt.rcsFullScaleN, 0, 1);
         const dir = Array.isArray(v.dir) ? v.dir : null;
-        const sgn = dir ? ax === "z" ? Math.sign(num(dir[2])) : Math.sign(num(dir[1])) : 0;
+        const sgn = dir ? ax2 === "z" ? Math.sign(num(dir[2])) : Math.sign(num(dir[1])) : 0;
         dot2(vx, vy, 6 * u, I > 0.02 ? I > 0.7 ? AMBER : col : "rgba(0,0,0,0.5)", col);
         if (I > 0.02) {
           ctx.globalAlpha = 0.35 + 0.65 * I;
@@ -93304,8 +93427,8 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           ctx.fill();
           ctx.globalAlpha = 1;
           if (sgn) {
-            const s = sgn, tx = ax === "z" ? vx + s * 16 * u : vx, ty = ax === "z" ? vy : vy - s * 14 * u;
-            text(ax === "z" ? s > 0 ? "\u25B6" : "\u25C0" : s > 0 ? "\u25B2" : "\u25BC", tx, ty, 11 * u, WHITE, "center");
+            const s = sgn, tx = ax2 === "z" ? vx + s * 16 * u : vx, ty = ax2 === "z" ? vy : vy - s * 14 * u;
+            text(ax2 === "z" ? s > 0 ? "\u25B6" : "\u25C0" : s > 0 ? "\u25B2" : "\u25BC", tx, ty, 11 * u, WHITE, "center");
           }
         }
       }
@@ -93374,13 +93497,13 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       const kt = Math.hypot(wx, wz) * MS_TO_KT, head = -wx * MS_TO_KT, cross2 = wz * MS_TO_KT;
       if (kt > 0.5) {
         const ang = Math.atan2(wz, -wx), L2 = clamp4(8 + kt * 1.2, 10, 26) * u;
-        const ex = x + Math.sin(ang) * L2, ey = y - Math.cos(ang) * L2, sx = x - Math.sin(ang) * L2, sy = y + Math.cos(ang) * L2;
-        line2(seg(sx, sy, ex, ey), AMBER, 2.4 * u);
-        const hx = ex - Math.sin(ang - 0.5) * 8 * u, hy = ey + Math.cos(ang - 0.5) * 8 * u, hx2 = ex - Math.sin(ang + 0.5) * 8 * u, hy2 = ey + Math.cos(ang + 0.5) * 8 * u;
+        const ex2 = x + Math.sin(ang) * L2, ey = y - Math.cos(ang) * L2, sx = x - Math.sin(ang) * L2, sy = y + Math.cos(ang) * L2;
+        line2(seg(sx, sy, ex2, ey), AMBER, 2.4 * u);
+        const hx = ex2 - Math.sin(ang - 0.5) * 8 * u, hy = ey + Math.cos(ang - 0.5) * 8 * u, hx2 = ex2 - Math.sin(ang + 0.5) * 8 * u, hy2 = ey + Math.cos(ang + 0.5) * 8 * u;
         line2(() => {
           ctx.beginPath();
           ctx.moveTo(hx, hy);
-          ctx.lineTo(ex, ey);
+          ctx.lineTo(ex2, ey);
           ctx.lineTo(hx2, hy2);
         }, AMBER, 2.4 * u);
       }
@@ -95118,10 +95241,10 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   var PRESETS = [0, 55, 85];
   function applyXRInput(pads, prev, dt, api, { throttleRate = 0.5, nozzleRate = 20 } = {}) {
     const L2 = pads.left, R = pads.right;
-    const edge = (key, pressed) => {
+    const edge = (key, pressed2) => {
       const was = !!prev[key];
-      prev[key] = pressed;
-      return pressed && !was;
+      prev[key] = pressed2;
+      return pressed2 && !was;
     };
     const sx = (gp) => gp && gp.axes && gp.axes.length >= 4 ? axis(gp, 2) : axis(gp, 0);
     const sy = (gp) => gp && gp.axes && gp.axes.length >= 4 ? axis(gp, 3) : axis(gp, 1);
@@ -95438,8 +95561,8 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         if (fold > 1e-3) for (const p of all) {
           const piv = leg ? leg._base : p._base;
           const rel = this._v.copy(p._base).sub(piv);
-          const ax = u.retract;
-          const axis2 = new Vector3(ax[0], ax[1], ax[2]);
+          const ax2 = u.retract;
+          const axis2 = new Vector3(ax2[0], ax2[1], ax2[2]);
           const qq = new Quaternion().setFromAxisAngle(axis2, fold);
           rel.applyQuaternion(qq);
           p.position.copy(piv).add(rel);
@@ -95715,6 +95838,9 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     }
   });
   ui.on("quality", () => {
+  });
+  input.on("gamepad", (id) => {
+    ui.toast(id ? "Joystick conectado: " + id.replace(/\s*\(.*\)\s*$/, "").slice(0, 60) : "Joystick desconectado", 3e3);
   });
   input.on("action", (n) => {
     if (!game) return;
