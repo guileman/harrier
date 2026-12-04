@@ -91825,10 +91825,10 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     for (const gp of list || []) if (gp && gp.connected !== false && !isVR(gp)) out.push(gp);
     return out;
   }
-  function readAllGamepads(pads, prevs, cfg = GP_DEFAULTS) {
+  function readAllGamepads(pads2, prevs, cfg = GP_DEFAULTS) {
     const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
     const big = (a, b) => Math.abs(b) > Math.abs(a) ? b : a;
-    for (const gp of pads) {
+    for (const gp of pads2) {
       const key = gp.index + ":" + gp.id;
       const prev = prevs[key] || (prevs[key] = {});
       const c = cfg.perDevice && cfg.perDevice[gp.id] ? { ...cfg, ...cfg.perDevice[gp.id] } : cfg;
@@ -91889,6 +91889,57 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     if (edge("b6", pressed(gp, 6))) out.presses.push("airbrake");
     if (edge("b7", pressed(gp, 7))) out.presses.push("parkingBrake");
     if (edge("b8", pressed(gp, 8))) out.presses.push("water");
+    return out;
+  }
+  var CAL_BUTTONS = ["brake", "gear", "flaps", "nozzleCycle", "nozzleAft", "nozzleDown", "airbrake", "parkingBrake", "water"];
+  function normAxis(v, a, isThrottle) {
+    if (isThrottle) {
+      const span = a.max - a.min || 1;
+      let t = (v - a.min) / span;
+      t = Math.min(1, Math.max(0, t));
+      return a.invert ? 1 - t : t;
+    }
+    const c = Number.isFinite(a.center) ? a.center : (a.min + a.max) / 2;
+    let n = v >= c ? (v - c) / (a.max - c || 1) : (v - c) / (c - a.min || 1);
+    n = Math.min(1, Math.max(-1, n));
+    return a.invert ? -n : n;
+  }
+  function readCalibrated(pads2, prev, cal, cfg = GP_DEFAULTS) {
+    const c = { ...GP_DEFAULTS, ...cfg }, d = c.deadzone, k = c.expo;
+    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
+    const byId = (id) => pads2.find((g) => g.id === id) || null;
+    const A = cal && cal.axes || {};
+    for (const fn of ["roll", "pitch", "yaw"]) {
+      const a = A[fn];
+      if (!a) continue;
+      const g = byId(a.id);
+      if (!g) continue;
+      const v = normAxis(ax(g, a.axis), a, false);
+      out[fn] = ex(dzf(v, fn === "yaw" ? d * 1.5 : d), fn === "yaw" ? 1.3 : k);
+    }
+    const t = A.throttle, gt = t && byId(t.id);
+    if (gt) {
+      const raw = ax(gt, t.axis);
+      if (prev.thr === void 0 || Math.abs(raw - prev.thr) > 0.01) {
+        prev.thr = raw;
+        out.throttleAbs = normAxis(raw, t, true);
+      }
+    }
+    const B = cal && cal.buttons || {};
+    for (const fn of CAL_BUTTONS) {
+      const b = B[fn];
+      if (!b) continue;
+      const g = byId(b.id);
+      const on = g ? pressed(g, b.btn) : false;
+      if (fn === "brake") out.brake = on ? 1 : 0;
+      else if (fn === "nozzleAft") out.nozzleRate -= on ? 1 : 0;
+      else if (fn === "nozzleDown") out.nozzleRate += on ? 1 : 0;
+      else {
+        const was = !!prev["c_" + fn];
+        prev["c_" + fn] = on;
+        if (on && !was) out.presses.push(fn);
+      }
+    }
     return out;
   }
 
@@ -92091,6 +92142,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     const gpPrev = {};
     let gpId = null;
     let lastPads = [];
+    let gpPaused = false;
     const nozzleCycle = () => {
       const P = settings.nozzlePresets, cur = st.nozzleTarget ?? st.nozzleCmd;
       const i = P.findIndex((p) => p > cur + 3);
@@ -92098,21 +92150,21 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     };
     const pollGamepad = (dt) => {
       st.gp = st.gr = st.gy = st.gb = 0;
-      if (!gpCfg.enabled || typeof navigator === "undefined" || !navigator.getGamepads) return;
-      let pads = [];
+      if (gpPaused || !gpCfg.enabled || typeof navigator === "undefined" || !navigator.getGamepads) return;
+      let pads2 = [];
       try {
-        pads = listGamepads(navigator.getGamepads());
+        pads2 = listGamepads(navigator.getGamepads());
       } catch {
       }
-      lastPads = pads;
-      const id = pads.length ? pads.map((g) => g.id.replace(/\s*\(.*\)\s*$/, "")).join(" + ") : null;
+      lastPads = pads2;
+      const id = pads2.length ? pads2.map((g) => g.id.replace(/\s*\(.*\)\s*$/, "")).join(" + ") : null;
       if (id !== gpId) {
         gpId = id;
         for (const k of Object.keys(gpPrev)) delete gpPrev[k];
         emit("gamepad", id);
       }
-      if (!pads.length) return;
-      const r = readAllGamepads(pads, gpPrev, gpCfg);
+      if (!pads2.length) return;
+      const r = gpCfg.calibration ? readCalibrated(pads2, gpPrev, gpCfg.calibration, gpCfg) : readAllGamepads(pads2, gpPrev, gpCfg);
       st.gp = r.pitch;
       st.gr = r.roll;
       st.gy = r.yaw;
@@ -92431,6 +92483,10 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       get gamepadId() {
         return gpId;
       },
+      /** Pausa la lectura del joystick (durante la calibración). */
+      setGamepadPaused(b) {
+        gpPaused = !!b;
+      },
       /** Valores crudos de todos los dispositivos (pantalla de diagnóstico). */
       gamepadDebug() {
         return lastPads.map((g) => ({ id: g.id, mapping: g.mapping, axes: Array.from(g.axes || []), buttons: Array.from(g.buttons || []).map((b, i) => b.pressed ? i : -1).filter((i) => i >= 0) }));
@@ -92440,6 +92496,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       },
       setGamepadConfig(p = {}) {
         gpCfg = { ...gpCfg, ...p };
+        for (const k of Object.keys(gpPrev)) delete gpPrev[k];
         try {
           localStorage.setItem("harrier.gamepad", JSON.stringify(gpCfg));
         } catch {
@@ -92865,8 +92922,367 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return api;
   }
 
-  // src/ui/styles.js
+  // src/ui/joystick.js
+  var AXIS_STEPS = [
+    { fn: "roll", title: "Alabeo", move: "Mov\xE9 la palanca a la izquierda y a la derecha, hasta los topes.", dir: "Ahora inclinala a la DERECHA y mantenela.", want: 1 },
+    { fn: "pitch", title: "Cabeceo", move: "Mov\xE9 la palanca hacia adelante y hacia atr\xE1s, hasta los topes.", dir: "Ahora EMPUJALA HACIA ADELANTE (picar) y mantenela.", want: -1 },
+    { fn: "yaw", title: "Pedales / torsi\xF3n", move: "Gir\xE1 la palanca (o pis\xE1 los pedales) a ambos lados, hasta los topes.", dir: "Ahora gir\xE1 / pis\xE1 a la DERECHA y manten\xE9.", want: 1, optional: true },
+    { fn: "throttle", title: "Acelerador", move: "Recorr\xE9 el acelerador de punta a punta.", dir: "Ahora llevalo al M\xC1XIMO (todo adelante) y dejalo ah\xED.", want: 1, throttle: true, optional: true }
+  ];
+  var BTN_LABEL = {
+    brake: "Frenos (mantener)",
+    gear: "Tren de aterrizaje",
+    flaps: "Flaps",
+    nozzleCycle: "Preajuste de toberas (0\u219255\u219285\xB0)",
+    nozzleAft: "Toberas hacia atr\xE1s (mantener)",
+    nozzleDown: "Toberas hacia abajo (mantener)",
+    airbrake: "Aerofreno",
+    parkingBrake: "Freno de estacionamiento",
+    water: "Inyecci\xF3n de agua"
+  };
+  var short = (id) => (id || "").replace(/\s*\(.*\)\s*$/, "").slice(0, 48);
+  var pads = () => {
+    try {
+      return listGamepads(navigator.getGamepads ? navigator.getGamepads() : []);
+    } catch {
+      return [];
+    }
+  };
   var CSS = `
+.jc-ov{position:fixed;inset:0;z-index:80;background:rgba(3,10,7,.86);display:flex;align-items:center;justify-content:center;font:15px system-ui,sans-serif;color:#d6ffe6}
+.jc-box{width:min(760px,94vw);max-height:92vh;overflow:auto;background:#0b1712;border:1px solid #2c6b4c;border-radius:12px;padding:20px 22px}
+.jc-box h2{margin:0 0 4px;font-size:20px}.jc-sub{opacity:.75;margin:0 0 14px}
+.jc-step{font-size:17px;margin:12px 0;padding:12px 14px;background:#10241b;border-left:3px solid #39d98a;border-radius:6px}
+.jc-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.jc-b{padding:9px 16px;font:600 14px system-ui;color:#d6ffe6;background:#12301f;border:1px solid #39d98a;border-radius:8px;cursor:pointer}
+.jc-b.sec{border-color:#2c6b4c;background:transparent}.jc-b.warn{border-color:#d96b39;color:#ffc9a8;background:transparent}.jc-b:disabled{opacity:.35;cursor:default}
+.jc-dev{margin:8px 0;padding:8px 10px;background:#0f1f18;border-radius:6px;font:12px ui-monospace,monospace}
+.jc-ax{display:inline-block;width:86px;margin:2px 6px 2px 0}.jc-bar{height:6px;background:#1d3a2c;border-radius:3px;position:relative;margin-top:2px}
+.jc-bar i{position:absolute;top:0;bottom:0;background:#39d98a;border-radius:3px}
+.jc-hot{color:#fff;font-weight:700}.jc-ok{color:#39d98a}.jc-dim{opacity:.6}
+.jc-test{display:grid;grid-template-columns:110px 1fr 60px;gap:6px 10px;align-items:center;margin-top:10px}
+.jc-test .jc-bar{height:10px}
+.jc-sl{display:flex;align-items:center;gap:10px;margin:8px 0}.jc-sl input{flex:1}
+`;
+  function openJoystickCalibration({ input: input2, onClose } = {}) {
+    if (!document.getElementById("jc-css")) {
+      const st = document.createElement("style");
+      st.id = "jc-css";
+      st.textContent = CSS;
+      document.head.appendChild(st);
+    }
+    const ov = document.createElement("div");
+    ov.className = "jc-ov";
+    const box = document.createElement("div");
+    box.className = "jc-box";
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    const cfg0 = input2.getGamepadConfig ? input2.getGamepadConfig() : {};
+    let cal = JSON.parse(JSON.stringify(cfg0.calibration || { axes: {}, buttons: {} }));
+    let dead = cfg0.deadzone ?? 0.08, expo2 = cfg0.expo ?? 1.5;
+    let this_t = 0, raf2 = 0, view2 = "home", step = 0, phase = "center", rec = null, btnStep = 0, btnPrev = null, holdT = 0, lastT = performance.now();
+    input2.setGamepadPaused && input2.setGamepadPaused(true);
+    const el = (tag, attrs = {}, ...kids) => {
+      const e = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === "onclick") e.onclick = v;
+        else if (k === "class") e.className = v;
+        else e.setAttribute(k, v);
+      }
+      for (const c of kids) e.append(c);
+      return e;
+    };
+    const button = (txt, fn, cls = "") => el("button", { class: "jc-b " + cls, onclick: fn }, txt);
+    const bar = (v, centered) => {
+      const b = el("div", { class: "jc-bar" }), i = document.createElement("i");
+      if (centered) {
+        const x = Math.max(-1, Math.min(1, v));
+        i.style.left = 50 + Math.min(0, x) * 50 + "%";
+        i.style.width = Math.abs(x) * 50 + "%";
+      } else {
+        i.style.left = "0";
+        i.style.width = Math.max(0, Math.min(1, v)) * 100 + "%";
+      }
+      b.append(i);
+      return b;
+    };
+    function close(save) {
+      cancelAnimationFrame(raf2);
+      if (save && input2.setGamepadConfig) input2.setGamepadConfig({ calibration: cal, deadzone: dead, expo: expo2 });
+      input2.setGamepadPaused && input2.setGamepadPaused(false);
+      ov.remove();
+      onClose && onClose(save);
+    }
+    function devList(highlight) {
+      const P = pads(), wrap = el("div", { class: "jc-devs" });
+      if (!P.length) {
+        wrap.append(el("div", { class: "jc-step" }, "No se detecta ning\xFAn joystick. Conectalo por USB y movelo o toc\xE1 un bot\xF3n (el navegador reci\xE9n lo ve cuando lo us\xE1s)."));
+        return wrap;
+      }
+      for (const g of P) {
+        const d = el("div", { class: "jc-dev" }, el("div", {}, `${short(g.id)}  \xB7  ${g.axes.length} ejes, ${g.buttons.length} botones  \xB7  ${g.mapping === "standard" ? "gamepad" : "joystick"}`));
+        const axs = el("div");
+        g.axes.forEach((v, i) => {
+          const s = el("span", { class: "jc-ax" + (highlight && highlight.id === g.id && highlight.axis === i ? " jc-hot" : "") }, `eje ${i}: ${v.toFixed(2)}`);
+          s.append(bar(v, true));
+          axs.append(s);
+        });
+        const pb = g.buttons.map((b, i) => b.pressed ? i : -1).filter((i) => i >= 0);
+        d.append(axs, el("div", {}, "botones apretados: " + (pb.length ? pb.join(", ") : "\u2014")));
+        wrap.append(d);
+      }
+      return wrap;
+    }
+    function summary() {
+      const w = el("div");
+      for (const s of AXIS_STEPS) {
+        const a = cal.axes[s.fn];
+        w.append(el("div", { class: a ? "jc-ok" : "jc-dim" }, `${s.title}: ${a ? `${short(a.id)} \xB7 eje ${a.axis}${a.invert ? " (invertido)" : ""}` : "sin asignar (autom\xE1tico)"}`));
+      }
+      const nb = Object.keys(cal.buttons || {}).length;
+      w.append(el("div", { class: nb ? "jc-ok" : "jc-dim" }, `Botones asignados: ${nb} de ${CAL_BUTTONS.length}`));
+      return w;
+    }
+    function render() {
+      box.innerHTML = "";
+      if (view2 === "home") {
+        const has = Object.keys(cal.axes || {}).length > 0;
+        box.append(el("h2", {}, "Joystick"), el("p", { class: "jc-sub" }, "Detecci\xF3n y calibraci\xF3n. Los valores se ven en vivo."), devList(), el("div", { class: "jc-step" }, has ? "Calibraci\xF3n actual (toc\xE1 Guardar para aplicarla):" : "Sin calibraci\xF3n: se usan las asignaciones autom\xE1ticas."), summary());
+        box.append(el(
+          "div",
+          { class: "jc-row" },
+          button("Calibrar ejes", () => {
+            view2 = "axis";
+            step = 0;
+            startAxis();
+          }),
+          button("Asignar botones", () => {
+            view2 = "btn";
+            btnStep = 0;
+            btnPrev = null;
+            render();
+          }, "sec"),
+          button("Probar y ajustar", () => {
+            view2 = "test";
+            render();
+          }, "sec"),
+          has ? button("Borrar calibraci\xF3n", () => {
+            cal = { axes: {}, buttons: {} };
+            render();
+          }, "warn") : "",
+          button("Guardar y cerrar", () => close(true)),
+          button("Cancelar", () => close(false), "sec")
+        ));
+      } else if (view2 === "axis") {
+        const S = AXIS_STEPS[step];
+        const msg = phase === "center" ? S.throttle ? "Preparado. Toc\xE1 Comenzar y recorr\xE9 el acelerador." : "Solt\xE1 la palanca (centrada) y toc\xE1 Comenzar." : phase === "range" ? S.move : S.dir;
+        box.append(el("h2", {}, `Paso ${step + 1} de ${AXIS_STEPS.length}: ${S.title}`), el("div", { class: "jc-step" }, msg));
+        const st = el("div", { id: "jc-live" });
+        box.append(st);
+        const row = el("div", { class: "jc-row" });
+        if (phase === "center") row.append(button("Comenzar", () => {
+          rec = snapshot();
+          phase = "range";
+          render();
+        }));
+        if (phase === "range") {
+          const nb = button("Siguiente", () => {
+            finishRange();
+          });
+          nb.id = "jc-next";
+          nb.disabled = true;
+          row.append(nb);
+        }
+        if (S.optional) row.append(button("No tengo / saltar", () => {
+          delete cal.axes[S.fn];
+          nextAxis();
+        }, "sec"));
+        row.append(button("Volver", () => {
+          view2 = "home";
+          render();
+        }, "sec"));
+        box.append(row);
+      } else if (view2 === "btn") {
+        const fn = CAL_BUTTONS[btnStep];
+        box.append(el("h2", {}, `Botones (${btnStep + 1} de ${CAL_BUTTONS.length})`), el("div", { class: "jc-step" }, `Toc\xE1 el bot\xF3n para: ${BTN_LABEL[fn]}`));
+        const cur = cal.buttons[fn];
+        box.append(el("div", { class: "jc-dim" }, cur ? `Actual: ${short(cur.id)} \xB7 bot\xF3n ${cur.btn}` : "Actual: sin asignar"));
+        box.append(el("div", { class: "jc-row" }, button("Saltar", () => nextBtn(), "sec"), button("Quitar", () => {
+          delete cal.buttons[fn];
+          nextBtn();
+        }, "sec"), button("Terminar", () => {
+          view2 = "home";
+          render();
+        })));
+      } else if (view2 === "test") {
+        box.append(el("h2", {}, "Probar y ajustar"), el("p", { class: "jc-sub" }, "Mov\xE9 los mandos: las barras muestran lo que recibe el avi\xF3n."));
+        const sl = (label, min, max, stepv, get, set, fmt) => {
+          const v = el("span", {}, fmt(get()));
+          const r = el("input", { type: "range", min, max, step: stepv });
+          r.value = get();
+          r.oninput = () => {
+            set(+r.value);
+            v.textContent = fmt(+r.value);
+          };
+          return el("div", { class: "jc-sl" }, el("span", { style: "width:150px" }, label), r, v);
+        };
+        box.append(sl("Zona muerta", 0, 0.3, 0.01, () => dead, (x) => {
+          dead = x;
+        }, (x) => Math.round(x * 100) + " %"));
+        box.append(sl("Suavidad al centro", 1, 2.5, 0.1, () => expo2, (x) => {
+          expo2 = x;
+        }, (x) => x.toFixed(1)));
+        box.append(el("div", { id: "jc-live" }));
+        box.append(el("div", { class: "jc-row" }, button("Volver", () => {
+          view2 = "home";
+          render();
+        })));
+      }
+    }
+    function snapshot() {
+      const m = {};
+      for (const g of pads()) m[g.id] = { axes: Array.from(g.axes), min: Array.from(g.axes), max: Array.from(g.axes) };
+      return m;
+    }
+    function best() {
+      let b = null;
+      const used = new Set(Object.entries(cal.axes).filter(([k]) => k !== AXIS_STEPS[step].fn).map(([, a]) => a.id + "#" + a.axis));
+      for (const [id, r] of Object.entries(rec || {})) r.min.forEach((mn, i) => {
+        const range = r.max[i] - mn;
+        if (used.has(id + "#" + i)) return;
+        if (!b || range > b.range) b = { id, axis: i, range, min: mn, max: r.max[i], center: r.axes[i] };
+      });
+      return b;
+    }
+    function startAxis() {
+      phase = "center";
+      rec = null;
+      holdT = 0;
+      render();
+    }
+    function finishRange() {
+      const b = best();
+      if (!b) return;
+      rec._pick = b;
+      phase = "dir";
+      holdT = 0;
+      render();
+    }
+    function nextAxis() {
+      step++;
+      if (step >= AXIS_STEPS.length) {
+        view2 = "btn";
+        btnStep = 0;
+        btnPrev = null;
+        render();
+      } else startAxis();
+    }
+    function nextBtn() {
+      btnStep++;
+      if (btnStep >= CAL_BUTTONS.length) {
+        view2 = "test";
+      }
+      render();
+    }
+    function tick(now) {
+      const dt = Math.min(0.1, (now - lastT) / 1e3);
+      lastT = now;
+      const live = box.querySelector("#jc-live");
+      const P = pads();
+      if (view2 === "home" && (this_t = (this_t || 0) + dt) > 0.15) {
+        this_t = 0;
+        const d = box.querySelector(".jc-devs");
+        if (d) d.replaceWith(devList());
+      }
+      if (view2 === "axis" && live) {
+        const S = AXIS_STEPS[step];
+        if (phase === "range" && rec) {
+          for (const g of P) {
+            const r = rec[g.id] || (rec[g.id] = { axes: Array.from(g.axes), min: Array.from(g.axes), max: Array.from(g.axes) });
+            g.axes.forEach((v, i) => {
+              r.min[i] = Math.min(r.min[i], v);
+              r.max[i] = Math.max(r.max[i], v);
+            });
+          }
+          const b = best();
+          live.innerHTML = "";
+          live.append(devList(b && b.range > 0.3 ? b : null));
+          const ok = b && b.range > 1;
+          const nb = box.querySelector("#jc-next");
+          if (nb) nb.disabled = !ok;
+          live.append(el("div", { class: ok ? "jc-ok" : "jc-dim" }, ok ? `Detectado: ${short(b.id)} \xB7 eje ${b.axis} (recorrido ${b.range.toFixed(2)}). Toc\xE1 Siguiente.` : "Esperando movimiento\u2026"));
+        } else if (phase === "dir" && rec && rec._pick) {
+          const p = rec._pick, g = P.find((x) => x.id === p.id);
+          const v = g ? g.axes[p.axis] : p.center;
+          const a = { id: p.id, axis: p.axis, min: p.min, max: p.max, center: S.throttle ? void 0 : p.center, invert: false };
+          const n = normAxis(v, a, !!S.throttle);
+          const dev = S.throttle ? (n - 0.5) * 2 : n;
+          live.innerHTML = "";
+          live.append(el("div", {}, `${short(p.id)} \xB7 eje ${p.axis}: ${v.toFixed(2)}`), bar(dev, true));
+          if (Math.abs(dev) > 0.6) holdT += dt;
+          else holdT = 0;
+          if (holdT > 0.4) {
+            a.invert = Math.sign(dev) !== Math.sign(S.want);
+            cal.axes[S.fn] = a;
+            nextAxis();
+            return void (raf2 = requestAnimationFrame(tick));
+          }
+        } else live.innerHTML = "";
+      }
+      if (view2 === "btn") {
+        const cur = P.map((g) => ({ id: g.id, on: g.buttons.map((b) => b.pressed || b.value > 0.5) }));
+        let hit = null;
+        if (btnPrev) for (const c of cur) {
+          const pv = btnPrev.find((x) => x.id === c.id);
+          const i = c.on.findIndex((on, k) => on && !(pv && pv.on[k]));
+          if (i >= 0) {
+            hit = { id: c.id, btn: i };
+            break;
+          }
+        }
+        if (hit) {
+          cal.buttons[CAL_BUTTONS[btnStep]] = hit;
+          nextBtn();
+        }
+        btnPrev = cur;
+      }
+      if (view2 === "test" && live) {
+        const byId = (id) => P.find((g) => g.id === id);
+        const val2 = (fn, thr) => {
+          const a = cal.axes[fn];
+          if (!a) return null;
+          const g = byId(a.id);
+          if (!g) return null;
+          let n = normAxis(g.axes[a.axis], a, thr);
+          if (!thr) {
+            const d = fn === "yaw" ? dead * 1.5 : dead;
+            n = Math.abs(n) < d ? 0 : Math.sign(n) * (Math.abs(n) - d) / (1 - d);
+            n = Math.sign(n) * Math.pow(Math.abs(n), fn === "yaw" ? 1.3 : expo2);
+          }
+          return n;
+        };
+        live.innerHTML = "";
+        const grid = el("div", { class: "jc-test" });
+        for (const [fn, lab, thr] of [["roll", "Alabeo", 0], ["pitch", "Cabeceo (+ arriba)", 0], ["yaw", "Pedales", 0], ["throttle", "Gases", 1]]) {
+          const v = val2(fn, !!thr);
+          grid.append(el("span", {}, lab), v === null ? el("span", { class: "jc-dim" }, "sin calibrar") : bar(v, !thr), el("span", {}, v === null ? "" : v.toFixed(2)));
+        }
+        live.append(grid);
+        const on = Object.entries(cal.buttons).filter(([, b]) => {
+          const g = byId(b.id);
+          return g && g.buttons[b.btn] && g.buttons[b.btn].pressed;
+        }).map(([fn]) => BTN_LABEL[fn]);
+        live.append(el("div", { style: "margin-top:8px" }, "Botones: " + (on.length ? on.join(" \xB7 ") : "\u2014")));
+      }
+      raf2 = requestAnimationFrame(tick);
+    }
+    render();
+    raf2 = requestAnimationFrame(tick);
+    return { close };
+  }
+
+  // src/ui/styles.js
+  var CSS2 = `
 .hz{position:absolute;inset:0;pointer-events:none;font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:#d6ebdd;
   --g:#46ff9c;--gd:#1d8a55;--a:#ffb000;--r:#ff4a3d;--bg:#0a0f0c;--pn:#101713;--ln:#25352c;--tx:#d6ebdd;--mut:#8aa596;font-size:15px}
 .hz *{box-sizing:border-box}
@@ -93973,7 +94389,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     if (!doc.getElementById("hz-ui-style")) {
       const st = doc.createElement("style");
       st.id = "hz-ui-style";
-      st.textContent = CSS;
+      st.textContent = CSS2;
       (doc.head || root2).appendChild(st);
     }
     const host = h("div", { class: "hz" });
@@ -94068,6 +94484,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           btn2("Volar", () => go("fly"), { cls: "primary", sub: "" }),
           btn2("Pista y ubicaci\xF3n", () => go("runway"), { sub: sm2.text }),
           btn2("Controles", () => go("controls"), { sub: "teclas y palanca con mouse" }),
+          btn2("Joystick", () => openJoystickCalibration({ input: input2 }), { sub: "detectar y calibrar" }),
           btn2("Calidad gr\xE1fica", () => go("quality"), { sub: settings.quality }),
           btn2("Hora del d\xEDa y clima", () => go("weather"), { sub: `${settings.timeOfDay} \xB7 viento ${settings.environment.windKt} kt` }),
           btn2("Ayuda", () => go("help"), {})
@@ -94560,6 +94977,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
             emit("restart");
           }, { sub: "R" }),
           btn2("Controles", () => go("controls")),
+          btn2("Joystick", () => openJoystickCalibration({ input: input2 })),
           btn2("Calidad gr\xE1fica", () => go("quality")),
           btn2("Ayuda", () => go("help")),
           btn2("Volver al men\xFA principal", () => {
@@ -95266,8 +95684,8 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   var btn = (gp, i) => gp && gp.buttons && gp.buttons[i] ? gp.buttons[i] : { pressed: false, value: 0 };
   var axis = (gp, i) => gp && gp.axes && Number.isFinite(gp.axes[i]) ? gp.axes[i] : 0;
   var PRESETS = [0, 55, 85];
-  function applyXRInput(pads, prev, dt, api, { throttleRate = 0.5, nozzleRate = 20 } = {}) {
-    const L2 = pads.left, R = pads.right;
+  function applyXRInput(pads2, prev, dt, api, { throttleRate = 0.5, nozzleRate = 20 } = {}) {
+    const L2 = pads2.left, R = pads2.right;
     const edge = (key, pressed2) => {
       const was = !!prev[key];
       prev[key] = pressed2;
@@ -95476,11 +95894,11 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       dolly.position.copy(eye);
       dolly.quaternion.copy(model.group.quaternion).multiply(ROT_Y_M90);
       dolly.updateMatrixWorld(true);
-      const pads = {};
+      const pads2 = {};
       if (vr.session) {
-        for (const src of vr.session.inputSources) if (src.gamepad && src.handedness) pads[src.handedness] = src.gamepad;
+        for (const src of vr.session.inputSources) if (src.gamepad && src.handedness) pads2[src.handedness] = src.gamepad;
       }
-      applyXRInput(pads, prevBtn, dt, input2);
+      applyXRInput(pads2, prevBtn, dt, input2);
       hudAcc += dt;
       if (hud && (++hudN & 1) === 0) {
         hud.update(state, controls, hudAcc);
