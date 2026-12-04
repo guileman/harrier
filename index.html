@@ -91819,9 +91819,30 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   var ax = (gp, i) => i >= 0 && gp.axes && Number.isFinite(gp.axes[i]) ? gp.axes[i] : 0;
   var pressed = (gp, i) => !!(gp.buttons && gp.buttons[i] && (gp.buttons[i].pressed || gp.buttons[i].value > 0.5));
   var val = (gp, i) => gp.buttons && gp.buttons[i] ? gp.buttons[i].value || (gp.buttons[i].pressed ? 1 : 0) : 0;
-  function pickGamepad(list) {
-    for (const gp of list || []) if (gp && gp.connected !== false && !/openxr|oculus touch|quest/i.test(gp.id || "")) return gp;
-    return null;
+  var isVR = (gp) => /openxr|oculus touch|quest/i.test(gp.id || "");
+  function listGamepads(list) {
+    const out = [];
+    for (const gp of list || []) if (gp && gp.connected !== false && !isVR(gp)) out.push(gp);
+    return out;
+  }
+  function readAllGamepads(pads, prevs, cfg = GP_DEFAULTS) {
+    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
+    const big = (a, b) => Math.abs(b) > Math.abs(a) ? b : a;
+    for (const gp of pads) {
+      const key = gp.index + ":" + gp.id;
+      const prev = prevs[key] || (prevs[key] = {});
+      const c = cfg.perDevice && cfg.perDevice[gp.id] ? { ...cfg, ...cfg.perDevice[gp.id] } : cfg;
+      const r = readGamepad(gp, prev, c);
+      out.pitch = big(out.pitch, r.pitch);
+      out.roll = big(out.roll, r.roll);
+      out.yaw = big(out.yaw, r.yaw);
+      out.brake = Math.max(out.brake, r.brake);
+      if (r.throttleAbs !== null) out.throttleAbs = r.throttleAbs;
+      out.throttleRate += r.throttleRate;
+      out.nozzleRate += r.nozzleRate;
+      out.presses.push(...r.presses);
+    }
+    return out;
   }
   function readGamepad(gp, prev, cfg = GP_DEFAULTS) {
     const c = { ...GP_DEFAULTS, ...cfg }, d = c.deadzone, k = c.expo;
@@ -92069,6 +92090,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     }
     const gpPrev = {};
     let gpId = null;
+    let lastPads = [];
     const nozzleCycle = () => {
       const P = settings.nozzlePresets, cur = st.nozzleTarget ?? st.nozzleCmd;
       const i = P.findIndex((p) => p > cur + 3);
@@ -92077,19 +92099,20 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     const pollGamepad = (dt) => {
       st.gp = st.gr = st.gy = st.gb = 0;
       if (!gpCfg.enabled || typeof navigator === "undefined" || !navigator.getGamepads) return;
-      let gp = null;
+      let pads = [];
       try {
-        gp = pickGamepad(navigator.getGamepads());
+        pads = listGamepads(navigator.getGamepads());
       } catch {
       }
-      const id = gp ? gp.id : null;
+      lastPads = pads;
+      const id = pads.length ? pads.map((g) => g.id.replace(/\s*\(.*\)\s*$/, "")).join(" + ") : null;
       if (id !== gpId) {
         gpId = id;
         for (const k of Object.keys(gpPrev)) delete gpPrev[k];
         emit("gamepad", id);
       }
-      if (!gp) return;
-      const r = readGamepad(gp, gpPrev, gpCfg);
+      if (!pads.length) return;
+      const r = readAllGamepads(pads, gpPrev, gpCfg);
       st.gp = r.pitch;
       st.gr = r.roll;
       st.gy = r.yaw;
@@ -92407,6 +92430,10 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       /** Joystick: nombre del conectado (o null) y configuración (zona muerta, invertir, ejes de pedales/gases). */
       get gamepadId() {
         return gpId;
+      },
+      /** Valores crudos de todos los dispositivos (pantalla de diagnóstico). */
+      gamepadDebug() {
+        return lastPads.map((g) => ({ id: g.id, mapping: g.mapping, axes: Array.from(g.axes || []), buttons: Array.from(g.buttons || []).map((b, i) => b.pressed ? i : -1).filter((i) => i >= 0) }));
       },
       getGamepadConfig() {
         return { ...gpCfg };
@@ -95839,6 +95866,23 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   });
   ui.on("quality", () => {
   });
+  var gpDiag = document.createElement("pre");
+  gpDiag.style.cssText = "position:fixed;left:10px;top:10px;z-index:70;margin:0;padding:10px 12px;background:rgba(0,0,0,.78);color:#9effc4;font:13px/1.4 ui-monospace,monospace;border-radius:8px;display:none;pointer-events:none;max-width:70vw;white-space:pre-wrap";
+  document.body.appendChild(gpDiag);
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "KeyJ" && !e.repeat && !(e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) gpDiag.style.display = gpDiag.style.display === "none" ? "block" : "none";
+  });
+  setInterval(() => {
+    if (gpDiag.style.display === "none") return;
+    const d = input.gamepadDebug ? input.gamepadDebug() : [];
+    const c = input.getControls ? input.getControls() : {};
+    gpDiag.textContent = "JOYSTICK (J para cerrar)\n" + (d.length ? d.map((g, k) => `#${k} ${g.id}
+   mapeo: ${g.mapping || "(joystick)"}
+   ejes: ${g.axes.map((v, i) => i + ":" + v.toFixed(2)).join("  ")}
+   botones: ${g.buttons.join(", ") || "\u2014"}`).join("\n") : "Ning\xFAn dispositivo. Mov\xE9 la palanca o toc\xE1 un bot\xF3n.") + `
+
+mando \u2192 cabeceo ${(+c.pitch || 0).toFixed(2)}  alabeo ${(+c.roll || 0).toFixed(2)}  pedales ${(+c.yaw || 0).toFixed(2)}  gases ${(+c.throttle || 0).toFixed(2)}`;
+  }, 100);
   input.on("gamepad", (id) => {
     ui.toast(id ? "Joystick conectado: " + id.replace(/\s*\(.*\)\s*$/, "").slice(0, 60) : "Joystick desconectado", 3e3);
   });
