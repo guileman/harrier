@@ -94215,6 +94215,11 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
 
   // src/input/gamepad.js
   var GP_DEFAULTS = { enabled: true, deadzone: 0.08, expo: 1.5, invertPitch: false, yawAxis: -1, throttleAxis: -1, invertThrottle: false };
+  function hatDir(v) {
+    if (!Number.isFinite(v) || v > 1.1 || v < -1.1) return [0, 0];
+    const i = (Math.round((v + 1) / (2 / 7)) % 8 + 8) % 8, a = i * Math.PI / 4;
+    return [Math.round(Math.sin(a)) || 0, Math.round(Math.cos(a)) || 0];
+  }
   var dzf = (v, d) => Math.abs(v) < d ? 0 : Math.sign(v) * (Math.abs(v) - d) / (1 - d);
   var ex = (v, k) => Math.sign(v) * Math.pow(Math.abs(v), k);
   var ax = (gp, i) => i >= 0 && gp.axes && Number.isFinite(gp.axes[i]) ? gp.axes[i] : 0;
@@ -94227,7 +94232,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     return out;
   }
   function readAllGamepads(pads2, prevs, cfg = GP_DEFAULTS) {
-    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
+    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [], lookX: 0, lookY: 0, zoom: 0, lookCenter: false };
     const big = (a, b) => Math.abs(b) > Math.abs(a) ? b : a;
     for (const gp of pads2) {
       const key = gp.index + ":" + gp.id;
@@ -94242,12 +94247,16 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       out.throttleRate += r.throttleRate;
       out.nozzleRate += r.nozzleRate;
       out.presses.push(...r.presses);
+      out.lookX = out.lookX || r.lookX;
+      out.lookY = out.lookY || r.lookY;
+      out.zoom = out.zoom || r.zoom;
+      out.lookCenter = out.lookCenter || r.lookCenter;
     }
     return out;
   }
   function readGamepad(gp, prev, cfg = GP_DEFAULTS) {
     const c = { ...GP_DEFAULTS, ...cfg }, d = c.deadzone, k = c.expo;
-    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
+    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [], lookX: 0, lookY: 0, zoom: 0, lookCenter: false };
     if (!gp) return out;
     const edge = (key, on) => {
       const was = !!prev[key];
@@ -94262,6 +94271,10 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       out.throttleRate = val(gp, 7) - val(gp, 6);
       out.nozzleRate = (pressed(gp, 5) ? 1 : 0) - (pressed(gp, 4) ? 1 : 0);
       out.brake = val(gp, 0);
+      out.lookX = (pressed(gp, 15) ? 1 : 0) - (pressed(gp, 14) ? 1 : 0);
+      out.lookY = (pressed(gp, 12) ? 1 : 0) - (pressed(gp, 13) ? 1 : 0);
+      out.zoom = dzf(ax(gp, 3), 0.25);
+      if (edge("home", pressed(gp, 9))) out.lookCenter = true;
       if (edge("b", pressed(gp, 1))) out.presses.push("flaps");
       if (edge("x", pressed(gp, 2))) out.presses.push("nozzleCycle");
       if (edge("y", pressed(gp, 3))) out.presses.push("gear");
@@ -94283,6 +94296,11 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       }
     }
     out.brake = val(gp, 0);
+    if (n > 9) {
+      const [hx, hy] = hatDir(ax(gp, 9));
+      out.lookX = hx;
+      out.lookY = hy;
+    }
     out.nozzleRate = (pressed(gp, 5) ? 1 : 0) - (pressed(gp, 4) ? 1 : 0);
     if (edge("b1", pressed(gp, 1))) out.presses.push("gear");
     if (edge("b2", pressed(gp, 2))) out.presses.push("flaps");
@@ -94307,7 +94325,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   }
   function readCalibrated(pads2, prev, cal, cfg = GP_DEFAULTS) {
     const c = { ...GP_DEFAULTS, ...cfg }, d = c.deadzone, k = c.expo;
-    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [] };
+    const out = { pitch: 0, roll: 0, yaw: 0, brake: 0, throttleAbs: null, throttleRate: 0, nozzleRate: 0, presses: [], lookX: 0, lookY: 0, zoom: 0, lookCenter: false };
     const byId = (id) => pads2.find((g) => g.id === id) || null;
     const A = cal && cal.axes || {};
     for (const fn of ["roll", "pitch", "yaw"]) {
@@ -94324,6 +94342,13 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       if (prev.thr === void 0 || Math.abs(raw - prev.thr) > 0.01) {
         prev.thr = raw;
         out.throttleAbs = normAxis(raw, t, true);
+      }
+    }
+    for (const g of pads2) if (g.axes && g.axes.length > 9 && g.mapping !== "standard") {
+      const [hx, hy] = hatDir(ax(g, 9));
+      if (hx || hy) {
+        out.lookX = hx;
+        out.lookY = hy;
       }
     }
     const B = cal && cal.buttons || {};
@@ -94358,9 +94383,9 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     { id: "throttleDown", label: "Gases: reducir", group: "Motor", kind: "hold", keys: ["KeyS"] },
     { id: "nozzleAft", label: "Toberas hacia atr\xE1s (continuo)", group: "Motor", kind: "hold", keys: ["KeyZ"] },
     { id: "nozzleDown", label: "Toberas hacia abajo (continuo)", group: "Motor", kind: "hold", keys: ["KeyX"] },
-    { id: "nozzlePreset1", label: "Toberas: preajuste 1 (0\xB0)", group: "Motor", kind: "press", keys: ["Digit1", "Numpad1"] },
-    { id: "nozzlePreset2", label: "Toberas: preajuste 2 (55\xB0)", group: "Motor", kind: "press", keys: ["Digit2", "Numpad2"] },
-    { id: "nozzlePreset3", label: "Toberas: preajuste 3 (85\xB0)", group: "Motor", kind: "press", keys: ["Digit3", "Numpad3"] },
+    { id: "nozzlePreset1", label: "Toberas: preajuste 1 (0\xB0)", group: "Motor", kind: "press", keys: ["Digit1"] },
+    { id: "nozzlePreset2", label: "Toberas: preajuste 2 (55\xB0)", group: "Motor", kind: "press", keys: ["Digit2"] },
+    { id: "nozzlePreset3", label: "Toberas: preajuste 3 (85\xB0)", group: "Motor", kind: "press", keys: ["Digit3"] },
     { id: "water", label: "Inyecci\xF3n de agua", group: "Motor", kind: "press", keys: ["KeyI"] },
     { id: "gear", label: "Tren de aterrizaje", group: "Aeronave", kind: "press", keys: ["KeyG"] },
     { id: "flaps", label: "Flaps (ciclo arriba / STOL / VTOL)", group: "Aeronave", kind: "press", keys: ["KeyF"] },
@@ -94368,6 +94393,14 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     { id: "parkingBrake", label: "Freno de estacionamiento", group: "Aeronave", kind: "press", keys: ["KeyV"] },
     { id: "airbrake", label: "Aerofreno", group: "Aeronave", kind: "press", keys: ["KeyK"] },
     { id: "cameraNext", label: "Cambiar c\xE1mara", group: "Vista", kind: "press", keys: ["KeyC"] },
+    { id: "lookLeft", label: "Girar la vista a la izquierda", group: "Vista", kind: "hold", keys: ["KeyQ", "Numpad4"] },
+    { id: "lookRight", label: "Girar la vista a la derecha", group: "Vista", kind: "hold", keys: ["KeyE", "Numpad6"] },
+    { id: "lookUp", label: "Mirar arriba", group: "Vista", kind: "hold", keys: ["Numpad8", "KeyO"] },
+    { id: "lookDown", label: "Mirar abajo", group: "Vista", kind: "hold", keys: ["Numpad2", "KeyU"] },
+    { id: "zoomIn", label: "Acercar (zoom +)", group: "Vista", kind: "hold", keys: ["Equal", "NumpadAdd", "PageUp"] },
+    { id: "zoomOut", label: "Alejar (zoom \u2212)", group: "Vista", kind: "hold", keys: ["Minus", "NumpadSubtract", "PageDown"] },
+    { id: "lookCenter", label: "Centrar la vista y el zoom", group: "Vista", kind: "press", keys: ["Numpad5", "Home"] },
+    { id: "lookHold", label: "Fijar la vista (no vuelve sola al centro)", group: "Vista", kind: "press", keys: ["KeyL"] },
     { id: "worldRelocate", label: "Reubicar c\xE1mara de mundo", group: "Vista", kind: "press", keys: ["KeyT"] },
     { id: "toggleHud", label: "Mostrar/ocultar HUD", group: "Vista", kind: "press", keys: ["KeyH"] },
     { id: "toggleMouse", label: "Mouse como palanca (on/off)", group: "Vista", kind: "press", keys: ["KeyM"] },
@@ -94533,7 +94566,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       stab: 0.5,
       hover: 0
     };
-    const look = { dyaw: 0, dpitch: 0, zoom: 0, active: false, yaw: 0, pitch: 0 };
+    const look = { dyaw: 0, dpitch: 0, zoom: 0, active: false, yaw: 0, pitch: 0, center: false, hold: false, ext: false };
     let gpCfg = { ...GP_DEFAULTS };
     try {
       const raw = globalThis.localStorage && localStorage.getItem("harrier.gamepad");
@@ -94551,6 +94584,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     };
     const pollGamepad = (dt) => {
       st.gp = st.gr = st.gy = st.gb = 0;
+      look.ext = false;
       if (gpPaused || !gpCfg.enabled || typeof navigator === "undefined" || !navigator.getGamepads) return;
       let pads2 = [];
       try {
@@ -94570,6 +94604,13 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       st.gr = r.roll;
       st.gy = r.yaw;
       st.gb = r.brake;
+      look.ext = !!(r.lookX || r.lookY);
+      if (look.ext) {
+        look.dyaw += r.lookX * 1.6 * dt;
+        look.dpitch += r.lookY * 1.2 * dt;
+      }
+      if (r.zoom) look.zoom += r.zoom * 9 * dt;
+      if (r.lookCenter) look.center = true;
       if (r.throttleAbs !== null) st.throttle = r.throttleAbs;
       if (r.throttleRate) st.throttle = clamp2(st.throttle + r.throttleRate * settings.throttleRate * dt, 0, 1);
       if (r.nozzleRate) {
@@ -94635,6 +94676,12 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           break;
         case "toggleMouse":
           api.setMouseStick(!settings.mouseStick);
+          break;
+        case "lookCenter":
+          look.center = true;
+          break;
+        case "lookHold":
+          look.hold = !look.hold;
           break;
         default:
           break;
@@ -94797,6 +94844,13 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
           if (st.nozzleCmd === st.nozzleTarget) st.nozzleTarget = null;
         }
         st.brake = stepToward(st.brake, held.brake > 0 ? 1 : 0, (held.brake > 0 ? 4 : 6) * dt);
+        const lx = axisTarget("lookLeft", "lookRight"), ly = axisTarget("lookDown", "lookUp"), zk = axisTarget("zoomIn", "zoomOut");
+        if (lx || ly) {
+          look.dyaw += lx * 1.6 * dt;
+          look.dpitch += ly * 1.2 * dt;
+        }
+        if (zk) look.zoom += zk * 9 * dt;
+        look.kb = !!(lx || ly);
         if (settings.mouseStick && (st.mx !== 0 || st.my !== 0)) {
           if (now() - st.lastMouseMove > settings.mouseRecenterDelay) {
             const k = Math.exp(-settings.mouseRecenterRate * dt);
@@ -94838,10 +94892,13 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
         l.dyaw = look.dyaw;
         l.dpitch = look.dpitch;
         l.zoom = look.zoom;
-        l.active = look.active;
+        l.active = look.active || look.kb || look.ext;
+        l.center = look.center;
+        l.hold = look.hold;
         look.dyaw = 0;
         look.dpitch = 0;
         look.zoom = 0;
+        look.center = false;
         return l;
       },
       /** Sincroniza el estado de las palancas al iniciar/reiniciar (p. ej. en 'hover': toberas 85°, tren abajo). */
@@ -94883,6 +94940,9 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       /** Joystick: nombre del conectado (o null) y configuración (zona muerta, invertir, ejes de pedales/gases). */
       get gamepadId() {
         return gpId;
+      },
+      get lookHold() {
+        return look.hold;
       },
       /** Pausa la lectura del joystick (durante la calibración). */
       setGamepadPaused(b) {
@@ -95102,13 +95162,20 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       else _vel.set(0, 0, 0);
     };
     const updateLook = (dt, look, p) => {
+      if (look && look.center) {
+        r.lookYaw = 0;
+        r.lookPitch = 0;
+        r.zoomK = 1;
+        r.chaseDist = o.chase.dist;
+        r.sinceLook = 99;
+      }
       if (look && look.active) {
         r.lookYaw = clamp3(r.lookYaw + fin2(look.dyaw ?? look.yaw), -p.yawLimit, p.yawLimit);
         r.lookPitch = clamp3(r.lookPitch + fin2(look.dpitch ?? look.pitch), p.pitchMin, p.pitchMax);
         r.sinceLook = 0;
       } else {
         r.sinceLook += dt;
-        if (r.sinceLook > p.returnDelay) {
+        if (!(look && look.hold) && r.sinceLook > p.returnDelay) {
           const k = Math.exp(-p.returnRate * dt);
           r.lookYaw *= k;
           r.lookPitch *= k;
@@ -95119,7 +95186,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     };
     const updatePilot = (dt, state, look) => {
       updateLook(dt, look, o.pilot);
-      if (look && look.zoom) r.zoomK = clamp3(r.zoomK * Math.exp(-0.1 * look.zoom), 0.5, 3);
+      if (look && look.zoom) r.zoomK = clamp3(r.zoomK * Math.exp(-0.1 * look.zoom), 0.5, 6);
       const g = aircraft_ && aircraft_.group;
       const eyeL = aircraft_ && aircraft_.eyeLocal;
       if (g && g.matrixWorld && eyeL) _eye.copy(eyeL).applyMatrix4(g.matrixWorld);
@@ -95131,7 +95198,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       _qa.setFromAxisAngle(_AX_Y, -r.lookYaw);
       _qb.setFromAxisAngle(_AX_Z, r.lookPitch);
       camera.quaternion.copy(_q2).multiply(_qa).multiply(_qb).multiply(Q_CAM2BODY);
-      setFov(clamp3(r.baseFov / r.zoomK, o.pilot.fovMin * 0.5, o.pilot.fovMax));
+      setFov(clamp3(r.baseFov / r.zoomK, 10, o.pilot.fovMax));
     };
     const spring = (x, v, d, f, zeta, dt) => {
       const w = 2 * Math.PI * f;
@@ -95231,6 +95298,7 @@ float rvn(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     };
     const updateWorld = (dt, state, look) => {
       const w = o.world;
+      if (look && look.center) r.zoomK = 1;
       if (look && look.zoom) r.zoomK = clamp3(r.zoomK * Math.exp(0.1 * look.zoom), 0.3, 4);
       const speed = Math.hypot(_vel.x, _vel.z);
       if (!r.wInit || r.wForce) {
@@ -98990,6 +99058,8 @@ mando \u2192 cabeceo ${(+c.pitch || 0).toFixed(2)}  alabeo ${(+c.roll || 0).toFi
     ui.toast(id ? "Joystick conectado: " + id.replace(/\s*\(.*\)\s*$/, "").slice(0, 60) : "Joystick desconectado", 3e3);
   });
   input.on("action", (n) => {
+    if (n === "lookHold") ui.toast(input.lookHold ? "Vista fijada: queda donde la dejes (L para soltar)" : "Vista libre: vuelve sola al centro", 2200);
+    if (n === "lookCenter") ui.toast("Vista centrada", 900);
     if (!game) return;
     if (n === "pause") {
       game.paused = true;
